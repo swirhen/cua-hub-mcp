@@ -1,0 +1,10 @@
+data/
+admin_auth.json
+ADMIN.txt
+TOKEN.txt
+node_secret.txt
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/

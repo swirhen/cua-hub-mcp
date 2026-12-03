@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="ja" dir="ltr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>cua-hub-mcp 管理</title>
+<link rel="stylesheet" href="admin.css">
+<script src="admin.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">本文へ移動</a>
+<header class="topbar">
+  <h1>cua-hub-mcp 管理</h1>
+  <button type="button" id="logout" hidden>ログアウト</button>
+</header>
+
+<main id="main" tabindex="-1">
+  <p id="loading" class="muted">読み込んでいます…</p>
+
+  <section id="login-view" class="panel login" aria-labelledby="login-title" hidden>
+    <h2 id="login-title">ログイン</h2>
+    <p id="not-configured" class="msg error" hidden>管理ページのログイン情報が設定されていません。サーバーで <code>python admin_auth.py --stdin</code> を実行してください。</p>
+    <form id="login-form" novalidate>
+      <label class="field" for="username"><span>ユーザー名</span>
+        <input type="text" id="username" name="username" autocomplete="username" autocapitalize="off" spellcheck="false" required>
+      </label>
+      <label class="field" for="password"><span>パスワード</span>
+        <input type="password" id="password" name="password" autocomplete="current-password" required aria-describedby="login-error">
+      </label>
+      <p id="login-error" class="msg error" role="alert"></p>
+      <div class="actions"><button type="submit" class="primary">ログイン</button></div>
+    </form>
+  </section>
+
+  <div id="admin-view" hidden>
+    <nav class="tabs" aria-label="管理セクション">
+      <button type="button" class="tab active" data-tab="machines">マシン管理</button>
+      <button type="button" class="tab" data-tab="tokens">トークン管理</button>
+      <button type="button" class="tab" data-tab="audit">監査ログ</button>
+    </nav>
+
+    <!-- マシン管理 -->
+    <section id="tab-machines" class="tab-panel">
+      <section class="panel">
+        <h2>Windows マシンを追加</h2>
+        <form id="machine-form" novalidate>
+          <div class="grid2">
+            <label class="field" for="m-name"><span>マシン名</span>
+              <input type="text" id="m-name" placeholder="win-main" required>
+            </label>
+            <label class="field" for="m-url"><span>ノード URL（Tailscale IP）</span>
+              <input type="url" id="m-url" placeholder="http://100.64.x.x:8016" required>
+            </label>
+          </div>
+          <div class="grid2">
+            <label class="field" for="m-secret"><span>ノードシークレット</span>
+              <input type="password" id="m-secret" autocomplete="off" required>
+            </label>
+            <label class="field" for="m-note"><span>メモ（任意）</span>
+              <input type="text" id="m-note" maxlength="200" placeholder="メイン作業PC">
+            </label>
+          </div>
+          <p id="machine-error" class="msg error" role="alert"></p>
+          <div class="actions"><button type="submit" class="primary">マシンを追加</button></div>
+        </form>
+      </section>
+
+      <section class="panel">
+        <div class="section-head">
+          <h2>登録済みマシン</h2>
+          <div class="btn-row">
+            <button type="button" id="check-machines">死活確認</button>
+            <button type="button" id="refresh-tools">ツール定義を再取得</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>名前</th><th>URL</th><th>状態</th><th>オンライン</th><th>メモ</th><th>操作</th></tr>
+            </thead>
+            <tbody id="machines-body"></tbody>
+          </table>
+        </div>
+        <p id="machines-empty" class="empty" hidden>まだマシンが登録されていません。</p>
+      </section>
+    </section>
+
+    <!-- トークン管理 -->
+    <section id="tab-tokens" class="tab-panel" hidden>
+      <section class="panel">
+        <h2>トークンを発行</h2>
+        <form id="token-form" novalidate>
+          <div class="grid2">
+            <label class="field" for="t-owner"><span>名前（どの AI のトークンか）</span>
+              <input type="text" id="t-owner" maxlength="50" placeholder="claude / antigravity / muse" required>
+            </label>
+            <label class="field" for="t-allowed"><span>許可マシン（カンマ区切り、空欄で全台）</span>
+              <input type="text" id="t-allowed" placeholder="win-main, win-sub">
+            </label>
+          </div>
+          <label class="field" for="t-note"><span>メモ（任意）</span>
+            <input type="text" id="t-note" maxlength="200" placeholder="claude.ai カスタムコネクタ用">
+          </label>
+          <label class="choice">
+            <input type="checkbox" id="t-ro">
+            <span><strong>読み取り専用</strong>（画面確認・一覧取得のみ許可し、クリックや入力を禁止）</span>
+          </label>
+          <p id="token-error" class="msg error" role="alert"></p>
+          <div class="actions"><button type="submit" class="primary">トークンを発行</button></div>
+        </form>
+      </section>
+
+      <section id="issued-box" class="panel issued" hidden>
+        <h2>発行しました</h2>
+        <label class="field" for="issued-url"><span>コネクタ URL</span>
+          <span class="copy-row">
+            <input type="text" id="issued-url" class="mono" readonly>
+            <button type="button" data-copy="issued-url">URL をコピー</button>
+          </span>
+        </label>
+        <label class="field" for="issued-secret"><span>トークン</span>
+          <span class="copy-row">
+            <input type="text" id="issued-secret" class="mono" readonly>
+            <button type="button" data-copy="issued-secret">トークンをコピー</button>
+          </span>
+        </label>
+      </section>
+
+      <section class="panel">
+        <div class="section-head">
+          <h2>トークン一覧</h2>
+          <button type="button" id="reload-tokens">一覧を更新</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>ID</th><th>名前</th><th>権限</th><th>許可マシン</th><th>状態</th><th>最終利用</th><th>操作</th></tr>
+            </thead>
+            <tbody id="tokens-body"></tbody>
+          </table>
+        </div>
+        <p id="tokens-empty" class="empty" hidden>まだトークンがありません。</p>
+      </section>
+    </section>
+
+    <!-- 監査ログ -->
+    <section id="tab-audit" class="tab-panel" hidden>
+      <section class="panel">
+        <div class="section-head">
+          <h2>監査ログ（直近 100 件）</h2>
+          <div class="btn-row">
+            <input type="text" id="audit-machine" placeholder="マシン名で絞込" class="filter-input">
+            <input type="text" id="audit-owner" placeholder="AI 名で絞込" class="filter-input">
+            <select id="audit-ok" class="filter-input">
+              <option value="">すべて</option>
+              <option value="1">成功のみ</option>
+              <option value="0">失敗のみ</option>
+            </select>
+            <button type="button" id="reload-audit">更新</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>時刻 (UTC)</th><th>AI</th><th>接続元</th><th>マシン</th><th>ツール</th><th>結果</th><th>時間</th><th>概要</th></tr>
+            </thead>
+            <tbody id="audit-body"></tbody>
+          </table>
+        </div>
+        <p id="audit-empty" class="empty" hidden>監査ログはまだありません。</p>
+      </section>
+    </section>
+  </div>
+</main>
+
+<dialog id="machine-edit-dialog" aria-labelledby="me-title">
+  <form id="machine-edit-form" novalidate>
+    <h3 id="me-title">マシンを編集</h3>
+    <p class="muted">対象: <strong id="me-name-label"></strong></p>
+    <label class="field" for="me-url"><span>ノード URL</span>
+      <input type="url" id="me-url" required>
+    </label>
+    <label class="field" for="me-secret"><span>ノードシークレット（変更する場合のみ入力）</span>
+      <input type="password" id="me-secret" autocomplete="off" placeholder="空欄なら変更しません">
+    </label>
+    <label class="field" for="me-note"><span>メモ（任意）</span>
+      <input type="text" id="me-note" maxlength="200">
+    </label>
+    <p id="me-error" class="msg error" role="alert"></p>
+    <div class="dialog-actions">
+      <button type="button" id="me-cancel">キャンセル</button>
+      <button type="submit" class="primary">保存</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="token-edit-dialog" aria-labelledby="te-title">
+  <form id="token-edit-form" novalidate>
+    <h3 id="te-title">トークンを編集</h3>
+    <label class="field" for="te-owner"><span>名前（どの AI のトークンか）</span>
+      <input type="text" id="te-owner" maxlength="50" required>
+    </label>
+    <label class="field" for="te-allowed"><span>許可マシン（カンマ区切り、空欄で全台）</span>
+      <input type="text" id="te-allowed" placeholder="win-main, win-sub">
+    </label>
+    <label class="field" for="te-note"><span>メモ（任意）</span>
+      <input type="text" id="te-note" maxlength="200">
+    </label>
+    <label class="choice">
+      <input type="checkbox" id="te-ro">
+      <span><strong>読み取り専用</strong>（画面確認・一覧取得のみ許可）</span>
+    </label>
+    <p id="te-error" class="msg error" role="alert"></p>
+    <div class="dialog-actions">
+      <button type="button" id="te-cancel">キャンセル</button>
+      <button type="submit" class="primary">保存</button>
+    </div>
+  </form>
+</dialog>
+
+<div id="status" class="toast" role="status" aria-live="polite"></div>
+</body>
+</html>

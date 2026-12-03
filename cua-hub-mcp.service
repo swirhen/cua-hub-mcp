@@ -1,0 +1,15 @@
+[Unit]
+Description=cua-hub-mcp (Multi-machine Cua Driver MCP Hub)
+After=network.target
+
+[Service]
+Type=simple
+User=youruser
+Group=youruser
+WorkingDirectory=/home/youruser/cua-hub-mcp
+ExecStart=/home/youruser/cua-hub-mcp/.venv/bin/python hub_server.py
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
