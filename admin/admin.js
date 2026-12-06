@@ -3,22 +3,78 @@
 const CSRF_HEADER = { 'X-Requested-With': 'cua-hub-admin', 'Content-Type': 'application/json' };
 const $ = (id) => document.getElementById(id);
 
+let toastTimer = null;
 function toast(msg) {
   const el = $('status');
   el.textContent = msg;
   el.classList.add('show');
-  setTimeout(() => el.classList.remove('show'), 2500);
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 4000);
+}
+
+// 失敗は消えるトーストではなく、閉じるまで残る表示で知らせる
+function showError(msg) {
+  const box = $('app-error');
+  const banner = document.createElement('div');
+  banner.className = 'banner';
+  const p = document.createElement('p');
+  p.textContent = msg;
+  const close = document.createElement('button');
+  close.type = 'button';
+  close.textContent = 'この表示を閉じる';
+  close.addEventListener('click', () => { box.textContent = ''; });
+  banner.append(p, close);
+  box.replaceChildren(banner);
+}
+
+// 操作のハンドラを包み、失敗したら理由を表示する
+function guarded(fn) {
+  return async (...args) => {
+    try {
+      await fn(...args);
+    } catch (err) {
+      showError(err.message);
+    }
+  };
+}
+
+// 削除などの取り消せない操作の確認。結果を書き、ボタンは操作の名前にする。最初の選択はキャンセル
+function askConfirm({ title, body, action }) {
+  const d = $('confirm-dialog');
+  $('confirm-title').textContent = title;
+  $('confirm-body').textContent = body;
+  $('confirm-ok').textContent = action;
+  d.returnValue = '';
+  d.showModal();
+  $('confirm-cancel').focus();
+  return new Promise((resolve) => d.addEventListener('close', () => resolve(d.returnValue === 'ok'), { once: true }));
+}
+
+// 時刻はサーバーが UTC の ISO 形式で返す。日本時間で読める形にする
+const dateFormat = new Intl.DateTimeFormat('ja-JP', { dateStyle: 'short', timeStyle: 'medium', timeZone: 'Asia/Tokyo' });
+function fmtTime(iso) {
+  if (!iso) return '-';
+  const t = Date.parse(iso);
+  return Number.isNaN(t) ? iso : dateFormat.format(new Date(t));
 }
 
 async function api(path, opts = {}) {
-  const res = await fetch(path, {
+  let res;
+  try {
+    res = await fetch(path, {
     credentials: 'same-origin',
     headers: opts.method && opts.method !== 'GET' ? CSRF_HEADER : {},
     ...opts,
-  });
+    });
+  } catch {
+    throw new Error('サーバーにつながりません。接続を確かめて、もう一度試してください。');
+  }
   const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && path !== 'api/login') {
+    throw new Error('ログインが切れました。ページを再読み込みして、ログインし直してください。');
+  }
   if (!res.ok) {
-    throw new Error(data.error || `HTTP ${res.status}`);
+    throw new Error(data.error || `サーバーがエラーを返しました (HTTP ${res.status})。少し待ってから、もう一度試してください。`);
   }
   return data;
 }
@@ -40,7 +96,7 @@ function makeBtn(text, cls, onClick) {
   b.type = 'button';
   if (cls) b.className = cls;
   b.textContent = text;
-  b.addEventListener('click', onClick);
+  b.addEventListener('click', guarded(onClick));
   return b;
 }
 
@@ -75,7 +131,7 @@ async function loadMachines(check = false) {
       toast('マシン状態を更新しました');
     }));
     tdOps.appendChild(makeBtn('削除', 'danger', async () => {
-      if (!confirm(`マシン "${m.name}" を削除しますか？`)) return;
+      if (!(await askConfirm({ title: `マシン「${m.name}」を削除しますか?`, body: 'このマシンはハブの一覧から消え、AI から操作できなくなります。マシン側のノードの設定はそのまま残ります。取り消せないので、また使うときは追加し直します。', action: 'マシンを削除' }))) return;
       await api(`api/machines/${m.id}/delete`, { method: 'POST', body: '{}' });
       await loadMachines(check);
       toast('マシンを削除しました');
@@ -109,7 +165,7 @@ async function loadTokens() {
     const tdEn = document.createElement('td');
     tdEn.appendChild(makeBadge(t.enabled ? '有効' : '無効', t.enabled ? 'ok' : 'off'));
     const tdLast = document.createElement('td');
-    tdLast.textContent = t.last_used_at || '-';
+    tdLast.textContent = fmtTime(t.last_used_at);
     const tdOps = document.createElement('td');
     tdOps.className = 'btn-row';
     tdOps.appendChild(makeBtn('URL コピー', '', async () => {
@@ -123,7 +179,7 @@ async function loadTokens() {
       toast('トークン状態を更新しました');
     }));
     tdOps.appendChild(makeBtn('削除', 'danger', async () => {
-      if (!confirm(`トークン "${t.owner}" (ID:${t.id}) を削除しますか？`)) return;
+      if (!(await askConfirm({ title: `トークン「${t.owner}」(ID ${t.id}) を削除しますか?`, body: 'このトークンの URL を使っている AI は、すぐに接続できなくなります。取り消せません。使い続けるには、新しいトークンを発行して AI の設定に登録し直します。', action: 'トークンを削除' }))) return;
       await api(`api/tokens/${t.id}/delete`, { method: 'POST', body: '{}' });
       await loadTokens();
       toast('トークンを削除しました');
@@ -148,7 +204,7 @@ async function loadAudit() {
   for (const l of data.logs) {
     const tr = document.createElement('tr');
     const cells = [
-      l.ts,
+      fmtTime(l.ts),
       l.token_owner || '-',
       l.remote_ip,
       l.machine || '-',
@@ -184,15 +240,37 @@ async function init() {
   await Promise.all([loadMachines(false), loadTokens(), loadAudit()]);
 }
 
-document.querySelectorAll('.tab').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    document.querySelectorAll('.tab').forEach((b) => b.classList.remove('active'));
-    document.querySelectorAll('.tab-panel').forEach((p) => { p.hidden = true; });
-    btn.classList.add('active');
-    $(`tab-${btn.dataset.tab}`).hidden = false;
-    if (btn.dataset.tab === 'audit') loadAudit();
-  });
+const tabs = [...document.querySelectorAll('.tab')];
+function selectTab(btn, focus) {
+  for (const b of tabs) {
+    const on = b === btn;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-selected', String(on));
+    b.tabIndex = on ? 0 : -1;
+  }
+  document.querySelectorAll('.tab-panel').forEach((p) => { p.hidden = p.id !== `tab-${btn.dataset.tab}`; });
+  if (focus) btn.focus();
+  if (btn.dataset.tab === 'audit') guarded(loadAudit)();
+  if (btn.dataset.tab === 'oauth' && typeof loadOAuthClients === 'function') guarded(loadOAuthClients)();
+}
+tabs.forEach((b) => b.addEventListener('click', () => selectTab(b)));
+// 矢印キー・Home・End でタブを移る (WAI-ARIA のタブの決まり)
+document.querySelector('.tabs').addEventListener('keydown', (e) => {
+  const i = tabs.indexOf(document.activeElement);
+  if (i < 0) return;
+  const next = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1 }[e.key];
+  if (next === undefined) return;
+  e.preventDefault();
+  selectTab(tabs[(next + tabs.length) % tabs.length], true);
 });
+
+// 狭い画面で表をカードの形に積むとき、各セルの前に出す見出し (data-l) を付ける
+for (const body of document.querySelectorAll('table.stack tbody')) {
+  const heads = [...body.closest('table').querySelectorAll('thead th')].map((th) => th.textContent);
+  new MutationObserver(() => {
+    for (const tr of body.rows) [...tr.cells].forEach((td, i) => { td.dataset.l = heads[i] || ''; });
+  }).observe(body, { childList: true });
+}
 
 $('login-form').addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -208,10 +286,10 @@ $('login-form').addEventListener('submit', async (e) => {
   }
 });
 
-$('logout').addEventListener('click', async () => {
+$('logout').addEventListener('click', guarded(async () => {
   await api('api/logout', { method: 'POST', body: '{}' });
   location.reload();
-});
+}));
 
 $('machine-form').addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -234,11 +312,11 @@ $('machine-form').addEventListener('submit', async (e) => {
   }
 });
 
-$('check-machines').addEventListener('click', () => loadMachines(true));
-$('refresh-tools').addEventListener('click', async () => {
+$('check-machines').addEventListener('click', guarded(() => loadMachines(true)));
+$('refresh-tools').addEventListener('click', guarded(async () => {
   const res = await api('api/tools/refresh', { method: 'POST', body: '{}' });
   toast(`ツール定義を更新しました（${res.count} 件）`);
-});
+}));
 
 $('token-form').addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -266,15 +344,15 @@ $('token-form').addEventListener('submit', async (e) => {
   }
 });
 
-$('reload-tokens').addEventListener('click', loadTokens);
-$('reload-audit').addEventListener('click', loadAudit);
+$('reload-tokens').addEventListener('click', guarded(loadTokens));
+$('reload-audit').addEventListener('click', guarded(loadAudit));
 
 document.querySelectorAll('[data-copy]').forEach((btn) => {
-  btn.addEventListener('click', async () => {
+  btn.addEventListener('click', guarded(async () => {
     const target = $(btn.dataset.copy);
     await navigator.clipboard.writeText(target.value);
     toast('コピーしました');
-  });
+  }));
 });
 
 let editingMachineId = null;

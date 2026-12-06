@@ -9,6 +9,7 @@
   --accent: #2f55c8;
   --on-accent: #ffffff;
   --danger: #b42318;
+  --on-danger: #ffffff;
   --ok: #17683a;
   --chip: #eef0f4;
   --badge-ok-bg: #dafbe1;
@@ -26,6 +27,7 @@
     --accent: #8ea6ff;
     --on-accent: #0f1015;
     --danger: #ff8a80;
+    --on-danger: #0f1015;
     --ok: #6fd69a;
     --chip: #2a2f3a;
     --badge-ok-bg: #173624;
@@ -82,7 +84,7 @@ input[type="text"], input[type="password"], input[type="url"], select {
   border-radius: 7px;
   background: var(--bg);
   color: var(--fg);
-  font-size: 0.95rem;
+  font-size: 1rem;
 }
 .filter-input { width: auto !important; min-width: 130px; }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
@@ -99,6 +101,7 @@ button {
 }
 button.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); font-weight: 600; }
 button.danger { color: var(--danger); border-color: var(--danger); }
+button.danger-solid { background: var(--danger); color: var(--on-danger); border-color: var(--danger); font-weight: 600; }
 .section-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
 .section-head h2 { margin: 0; }
 .btn-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
@@ -121,6 +124,9 @@ th { color: var(--muted); font-weight: 600; white-space: nowrap; }
   font-size: 0.9rem; opacity: 0; pointer-events: none; transition: opacity 0.2s;
 }
 .toast.show { opacity: 1; }
+/* 失敗の知らせ (閉じるまで残る) */
+.banner { display: flex; gap: 12px; align-items: flex-start; border: 1px solid var(--danger); color: var(--danger); background: var(--card); border-radius: 10px; padding: 10px 12px; margin-bottom: 16px; }
+.banner p { margin: 0; flex: 1; overflow-wrap: anywhere; }
 dialog {
   border: 1px solid var(--border);
   border-radius: 10px;
@@ -135,4 +141,14 @@ dialog h3 { margin: 0 0 12px; font-size: 1.05rem; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
 @media (max-width: 800px) {
   .grid2 { grid-template-columns: 1fr; }
+}
+/* 狭い画面では表の 1 行をカードの形に積む (いちばん右の「操作」が画面の外に出ないように) */
+@media (max-width: 640px) {
+  table.stack thead { display: none; }
+  table.stack, table.stack tbody, table.stack tr { display: block; }
+  table.stack tr { padding: 10px 0; border-bottom: 1px solid var(--border); }
+  table.stack td { display: block; border: 0; padding: 4px 0; text-align: end; overflow-wrap: anywhere; }
+  table.stack td::before { content: attr(data-l); float: inline-start; margin-inline-end: 12px; color: var(--muted); font-weight: 600; text-align: start; }
+  table.stack td.btn-row { display: flex; justify-content: flex-start; flex-wrap: wrap; padding-top: 8px; }
+  table.stack td.btn-row::before { display: none; }
 }

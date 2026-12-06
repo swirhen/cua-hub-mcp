@@ -17,6 +17,7 @@
 
 <main id="main" tabindex="-1">
   <p id="loading" class="muted">読み込んでいます…</p>
+  <div id="app-error" role="alert"></div>
 
   <section id="login-view" class="panel login" aria-labelledby="login-title" hidden>
     <h2 id="login-title">ログイン</h2>
@@ -34,14 +35,14 @@
   </section>
 
   <div id="admin-view" hidden>
-    <nav class="tabs" aria-label="管理セクション">
-      <button type="button" class="tab active" data-tab="machines">マシン管理</button>
-      <button type="button" class="tab" data-tab="tokens">トークン管理</button>
-      <button type="button" class="tab" data-tab="audit">監査ログ</button>
+    <nav class="tabs" role="tablist" aria-label="管理セクション">
+      <button type="button" class="tab active" role="tab" id="tabbtn-machines" data-tab="machines" aria-controls="tab-machines" aria-selected="true" tabindex="0">マシン管理</button>
+      <button type="button" class="tab" role="tab" id="tabbtn-tokens" data-tab="tokens" aria-controls="tab-tokens" aria-selected="false" tabindex="-1">トークン管理</button>
+      <button type="button" class="tab" role="tab" id="tabbtn-audit" data-tab="audit" aria-controls="tab-audit" aria-selected="false" tabindex="-1">監査ログ</button>
     </nav>
 
     <!-- マシン管理 -->
-    <section id="tab-machines" class="tab-panel">
+    <section id="tab-machines" class="tab-panel" role="tabpanel" aria-labelledby="tabbtn-machines">
       <section class="panel">
         <h2>Windows マシンを追加</h2>
         <form id="machine-form" novalidate>
@@ -75,7 +76,7 @@
           </div>
         </div>
         <div class="table-wrap">
-          <table>
+          <table class="stack">
             <thead>
               <tr><th>名前</th><th>URL</th><th>状態</th><th>オンライン</th><th>メモ</th><th>操作</th></tr>
             </thead>
@@ -87,7 +88,7 @@
     </section>
 
     <!-- トークン管理 -->
-    <section id="tab-tokens" class="tab-panel" hidden>
+    <section id="tab-tokens" class="tab-panel" role="tabpanel" aria-labelledby="tabbtn-tokens" hidden>
       <section class="panel">
         <h2>トークンを発行</h2>
         <form id="token-form" novalidate>
@@ -133,7 +134,7 @@
           <button type="button" id="reload-tokens">一覧を更新</button>
         </div>
         <div class="table-wrap">
-          <table>
+          <table class="stack">
             <thead>
               <tr><th>ID</th><th>名前</th><th>権限</th><th>許可マシン</th><th>状態</th><th>最終利用</th><th>操作</th></tr>
             </thead>
@@ -145,7 +146,7 @@
     </section>
 
     <!-- 監査ログ -->
-    <section id="tab-audit" class="tab-panel" hidden>
+    <section id="tab-audit" class="tab-panel" role="tabpanel" aria-labelledby="tabbtn-audit" hidden>
       <section class="panel">
         <div class="section-head">
           <h2>監査ログ（直近 100 件）</h2>
@@ -161,9 +162,9 @@
           </div>
         </div>
         <div class="table-wrap">
-          <table>
+          <table class="stack">
             <thead>
-              <tr><th>時刻 (UTC)</th><th>AI</th><th>接続元</th><th>マシン</th><th>ツール</th><th>結果</th><th>時間</th><th>概要</th></tr>
+              <tr><th>時刻</th><th>AI</th><th>接続元</th><th>マシン</th><th>ツール</th><th>結果</th><th>時間</th><th>概要</th></tr>
             </thead>
             <tbody id="audit-body"></tbody>
           </table>
@@ -215,6 +216,17 @@
     <div class="dialog-actions">
       <button type="button" id="te-cancel">キャンセル</button>
       <button type="submit" class="primary">保存</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="confirm-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-body">
+  <form method="dialog">
+    <h3 id="confirm-title"></h3>
+    <p id="confirm-body"></p>
+    <div class="dialog-actions">
+      <button value="cancel" id="confirm-cancel">キャンセル</button>
+      <button value="ok" class="danger-solid" id="confirm-ok"></button>
     </div>
   </form>
 </dialog>
