@@ -80,6 +80,61 @@ for raw in sys.stdin:
 '''
 
 
+MOCK_AZRAEL_CODE = r'''
+import json, sys
+node_name = sys.argv[1]
+TOOLS = [
+    {
+        "name": "list_windows",
+        "description": "List windows",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+    {
+        "name": "batch",
+        "description": "Batch steps",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"steps": {"type": "array"}},
+            "required": ["steps"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "ui_operation",
+        "description": "Internal UI operation",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+]
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    msg = json.loads(raw)
+    mid = msg.get("id")
+    method = msg.get("method")
+    if mid is None:
+        continue
+    if method == "initialize":
+        res = {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}}, "serverInfo": {"name": "mock-az", "version": "0.2.36"}}
+    elif method == "tools/list":
+        res = {"tools": TOOLS}
+    elif method == "tools/call":
+        p = msg.get("params") or {}
+        tname = p.get("name")
+        args = p.get("arguments") or {}
+        if tname == "list_windows":
+            res = {"isError": False, "content": [{"type": "text", "text": f"az windows on {node_name}"}]}
+        elif tname == "batch":
+            res = {"isError": False, "content": [{"type": "text", "text": f"az batch on {node_name}: {len(args.get('steps', []))} steps"}]}
+        else:
+            res = {"isError": True, "content": [{"type": "text", "text": "unknown az tool"}]}
+    else:
+        res = {}
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": res}) + "\n")
+    sys.stdout.flush()
+'''
+
+
 def start_server(app, port: int):
     config = uvicorn.Config(app, host='127.0.0.1', port=port, log_level='warning', access_log=False)
     server = uvicorn.Server(config)
@@ -212,6 +267,42 @@ def run_tests() -> None:
                 joined = json.dumps(logs, ensure_ascii=False)
                 assert 'super-secret-password' not in joined
                 assert '<redacted:21 chars>' in joined
+
+                # 19. ハイブリッド構成（cua-driver + az_window_use）のルーティングと再帰マスク確認
+                mock_az = tmp_path / 'mock_azrael.py'
+                mock_az.write_text(MOCK_AZRAEL_CODE, encoding='utf-8')
+                drv_hyb = CuaDriverClient(sys.executable, [str(mock_script), 'win-hyb'])
+                az_hyb = CuaDriverClient(sys.executable, [str(mock_az), 'win-hyb'], label='az_window_use')
+                s_hyb = start_server(build_node_app('sec-hyb', drv_hyb, az_hyb), 18018)
+                try:
+                    c.post(f'/admin/api/machines/{m1_id}/update', headers=csrf, json={'enabled': False})
+                    c.post('/admin/api/machines', headers=csrf, json={'name': 'win-hyb', 'url': 'http://127.0.0.1:18018', 'secret': 'sec-hyb', 'note': 'hyb'})
+                    # ツール一覧はキャッシュを強制更新して確認
+                    c.post('/admin/api/tools/refresh', headers=csrf, json={})
+                    r_hyb_tools = c.post(f'/mcp/{t_full}', json={'jsonrpc': '2.0', 'id': 12, 'method': 'tools/list'})
+                    hyb_names = [t['name'] for t in r_hyb_tools.json()['result']['tools']]
+                    assert 'list_apps' in hyb_names and 'list_windows' in hyb_names and 'batch' in hyb_names
+                    assert 'type_text' not in hyb_names and 'ui_operation' not in hyb_names
+
+                    # read_only トークンで list_windows は許可、batch は拒否
+                    c.post(f'/admin/api/tokens/{t_ro_id}/update', headers=csrf, json={'read_only': True})
+                    r_hyb_ro = c.post(f'/mcp/{t_ro}', json={'jsonrpc': '2.0', 'id': 13, 'method': 'tools/list'})
+                    hyb_ro_names = [t['name'] for t in r_hyb_ro.json()['result']['tools']]
+                    assert 'list_windows' in hyb_ro_names and 'batch' not in hyb_ro_names
+
+                    # batch のネストした text が監査ログでマスクされること
+                    r_batch = c.post(f'/mcp/{t_full}', json={
+                        'jsonrpc': '2.0', 'id': 14, 'method': 'tools/call',
+                        'params': {'name': 'batch', 'arguments': {'machine': 'win-hyb', 'steps': [{'action': 'text', 'text': 'nested-secret-xyz'}]}},
+                    })
+                    assert r_batch.json()['result']['isError'] is False
+                    assert 'az batch on win-hyb: 1 steps' in r_batch.json()['result']['content'][0]['text']
+
+                    logs2 = json.dumps(c.get('/admin/api/audit').json()['logs'], ensure_ascii=False)
+                    assert 'nested-secret-xyz' not in logs2
+                    assert '<redacted:17 chars>' in logs2
+                finally:
+                    s_hyb.should_exit = True
 
             print('ALL SMOKE TESTS PASSED')
         finally:

@@ -9,6 +9,8 @@ Tailscale 上のハブサーバーからのみ接続を受ける前提。全リ�
   CUA_NODE_SECRET_FILE  シークレットを読み込むファイルパス
   CUA_DRIVER_BIN        cua-driver 実行ファイル（省略時は自動検出）
   CUA_DRIVER_ARGS       cua-driver に渡す引数（既定: mcp --grant existing-profile）
+  CUA_AZRAEL_BIN        WindowUseMCP.exe パス（省略時は LOCALAPPDATA から自動検出）
+  CUA_AZRAEL_DISABLE=1  Azrael Window Use 併用を無効化する
 """
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -49,6 +51,33 @@ def resolve_driver_bin() -> str:
     return 'cua-driver'
 
 
+def resolve_azrael_bin() -> str | None:
+    if os.environ.get('CUA_AZRAEL_DISABLE', '').strip() == '1':
+        return None
+    env_bin = os.environ.get('CUA_AZRAEL_BIN', '').strip()
+    if env_bin:
+        return env_bin if Path(env_bin).is_file() else None
+    local_app = os.environ.get('LOCALAPPDATA', '')
+    if local_app:
+        candidate = Path(local_app) / 'WindowUseMCP' / 'WindowUseMCP.exe'
+        if candidate.is_file():
+            return str(candidate)
+    return None
+
+
+AZRAEL_READONLY_TOOLS = {
+    'context', 'list_windows', 'inspect', 'capture', 'capture_desktop', 'status', 'list_task_macros',
+}
+AZRAEL_HIDDEN_TOOLS = {'ui_operation'}
+AZRAEL_REPLACED_CUA_TOOLS = {
+    'list_windows', 'press_key', 'set_value', 'scroll',
+    'click', 'double_click', 'right_click', 'drag', 'type_text', 'move_cursor',
+    'get_cursor_position', 'get_desktop_state', 'get_accessibility_tree', 'zoom', 'page',
+    'set_agent_cursor_enabled', 'set_agent_cursor_motion', 'get_agent_cursor_state',
+    'set_agent_cursor_theme', 'set_agent_cursor_badge',
+}
+
+
 def load_secret() -> str:
     val = os.environ.get('CUA_NODE_SECRET', '').strip()
     if val:
@@ -69,9 +98,16 @@ class CuaDriverError(Exception):
 
 
 class CuaDriverClient:
-    """cua-driver mcp 子プロセスを持続的に管理し、JSON-RPC を直列実行する。"""
+    """stdio MCP 子プロセス（cua-driver / az_window_use）を持続的に管理し、JSON-RPC を直列実行する。"""
 
-    def __init__(self, driver_bin: str | None = None, driver_args: list[str] | None = None):
+    def __init__(
+        self,
+        driver_bin: str | None = None,
+        driver_args: list[str] | None = None,
+        *,
+        label: str = 'cua-driver',
+    ):
+        self.label = label
         self.driver_bin = driver_bin or resolve_driver_bin()
         if driver_args is not None:
             self.driver_args = driver_args
@@ -92,7 +128,7 @@ class CuaDriverClient:
     async def _start_locked(self) -> None:
         if self.running:
             return
-        LOG.info('cua-driver を起動します: %s %s', self.driver_bin, ' '.join(self.driver_args))
+        LOG.info('%s を起動します: %s %s', self.label, self.driver_bin, ' '.join(self.driver_args))
         extra_kwargs = {'creationflags': subprocess.CREATE_NO_WINDOW} if sys.platform == 'win32' else {}
         self._proc = await asyncio.create_subprocess_exec(
             self.driver_bin,
@@ -127,7 +163,7 @@ class CuaDriverClient:
                     break
                 text = line.decode('utf-8', errors='replace').rstrip()
                 if text:
-                    LOG.debug('cua-driver stderr: %s', text)
+                    LOG.debug('%s stderr: %s', self.label, text)
         except Exception:
             pass
 
@@ -167,7 +203,7 @@ class CuaDriverClient:
             while True:
                 raw = await self._proc.stdout.readline()
                 if not raw:
-                    raise CuaDriverError('cua-driver プロセスが予期せず終了しました')
+                    raise CuaDriverError(f'{self.label} プロセスが予期せず終了しました')
                 line = raw.decode('utf-8', errors='replace').strip()
                 if not line:
                     continue
@@ -193,7 +229,7 @@ class CuaDriverClient:
                     return await self._rpc_locked(method, params, timeout=timeout)
                 except (CuaDriverError, BrokenPipeError, ConnectionResetError, asyncio.TimeoutError) as e:
                     last_err = e
-                    LOG.warning('cua-driver 呼び出し失敗 (attempt %d): %s', attempt + 1, e)
+                    LOG.warning('%s 呼び出し失敗 (attempt %d): %s', self.label, attempt + 1, e)
                     await self._stop_locked()
             raise CuaDriverError(str(last_err))
 
@@ -213,10 +249,56 @@ class CuaDriverClient:
             await self._stop_locked()
 
 
-def build_node_app(secret: str, client: CuaDriverClient | None = None) -> Starlette:
+def build_node_app(
+    secret: str,
+    client: CuaDriverClient | None = None,
+    azrael_client: CuaDriverClient | None = None,
+    *,
+    auto_azrael: bool | None = None,
+) -> Starlette:
     if not secret:
         raise ValueError('CUA_NODE_SECRET が設定されていません')
     drv = client or CuaDriverClient()
+    if auto_azrael is None:
+        auto_azrael = client is None
+    az: CuaDriverClient | None = azrael_client
+    if az is None and auto_azrael:
+        az_bin = resolve_azrael_bin()
+        if az_bin:
+            az = CuaDriverClient(az_bin, ['--mcp'], label='az_window_use')
+    az_tool_names: set[str] = set()
+
+    async def get_merged_tools(refresh: bool = False) -> list[dict]:
+        cua_tools = await drv.list_tools(refresh=refresh)
+        if az is None:
+            az_tool_names.clear()
+            return cua_tools
+        try:
+            az_raw = await az.list_tools(refresh=refresh)
+        except Exception as e:
+            LOG.warning('az_window_use からのツール一覧取得に失敗（cua-driver のみで継続）: %s', e)
+            az_tool_names.clear()
+            return cua_tools
+        annotated_az: list[dict] = []
+        next_az_names: set[str] = set()
+        for t in az_raw:
+            tname = t.get('name', '')
+            if not tname or tname in AZRAEL_HIDDEN_TOOLS:
+                continue
+            tool_copy = dict(t)
+            ann = dict(tool_copy.get('annotations') or {})
+            if 'readOnlyHint' not in ann:
+                ann['readOnlyHint'] = tname in AZRAEL_READONLY_TOOLS
+            tool_copy['annotations'] = ann
+            annotated_az.append(tool_copy)
+            next_az_names.add(tname)
+        az_tool_names.clear()
+        az_tool_names.update(next_az_names)
+        filtered_cua = [
+            t for t in cua_tools
+            if t.get('name') not in AZRAEL_REPLACED_CUA_TOOLS and t.get('name') not in az_tool_names
+        ]
+        return filtered_cua + annotated_az
 
     def check_auth(request: Request) -> bool:
         auth = request.headers.get('authorization', '')
@@ -234,6 +316,9 @@ def build_node_app(secret: str, client: CuaDriverClient | None = None) -> Starle
                 'hostname': socket.gethostname(),
                 'driver_running': drv.running,
                 'driver_version': drv.driver_version,
+                'azrael_enabled': az is not None,
+                'azrael_running': az.running if az else False,
+                'azrael_version': az.driver_version if az else None,
                 'uptime_sec': int(time.time() - drv.started_at),
             }
         )
@@ -243,7 +328,7 @@ def build_node_app(secret: str, client: CuaDriverClient | None = None) -> Starle
             return JSONResponse({'error': 'unauthorized'}, status_code=401)
         refresh = request.query_params.get('refresh') == '1'
         try:
-            tool_list = await drv.list_tools(refresh=refresh)
+            tool_list = await get_merged_tools(refresh=refresh)
             return JSONResponse({'tools': tool_list})
         except Exception as e:
             return JSONResponse({'error': str(e)}, status_code=502)
@@ -259,8 +344,14 @@ def build_node_app(secret: str, client: CuaDriverClient | None = None) -> Starle
         arguments = body.get('arguments') or {}
         if not isinstance(name, str) or not name or not isinstance(arguments, dict):
             return JSONResponse({'error': 'name and arguments required'}, status_code=400)
+        if az is not None and not az_tool_names:
+            try:
+                await get_merged_tools()
+            except Exception:
+                pass
+        target = az if (az is not None and name in az_tool_names) else drv
         try:
-            res = await drv.call_tool(name, arguments)
+            res = await target.call_tool(name, arguments)
             return JSONResponse(res)
         except Exception as e:
             return JSONResponse(
@@ -272,13 +363,15 @@ def build_node_app(secret: str, client: CuaDriverClient | None = None) -> Starle
     async def lifespan(_app):
         try:
             # 起動時にウォームアップ（失敗しても起動は継続）
-            await drv.list_tools()
+            await get_merged_tools()
         except Exception as e:
-            LOG.warning('起動時の cua-driver ウォームアップに失敗: %s', e)
+            LOG.warning('起動時のツールウォームアップに失敗: %s', e)
         try:
             yield
         finally:
             await drv.close()
+            if az is not None:
+                await az.close()
 
     return Starlette(
         routes=[

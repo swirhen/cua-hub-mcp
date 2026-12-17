@@ -116,7 +116,8 @@ async function loadMachines(check = false) {
     tdEn.appendChild(makeBadge(m.enabled ? '有効' : '無効', m.enabled ? 'ok' : 'off'));
     const tdOn = document.createElement('td');
     if (check) {
-      tdOn.appendChild(makeBadge(m.online ? `online (${m.driver_version || '?'})` : 'offline', m.online ? 'ok' : 'off'));
+      const ver = m.azrael_version ? `${m.driver_version || '?'} / az ${m.azrael_version}` : (m.driver_version || '?');
+      tdOn.appendChild(makeBadge(m.online ? `online (${ver})` : 'offline', m.online ? 'ok' : 'off'));
     } else {
       tdOn.textContent = '-';
     }

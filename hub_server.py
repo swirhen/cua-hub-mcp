@@ -64,9 +64,11 @@ LIST_MACHINES_TOOL = {
 }
 
 HUB_INSTRUCTIONS = (
-    '複数台の Windows マシン上の cua-driver を統括するリモート MCP ハブ。'
+    '複数台の Windows マシン上の cua-driver と Azrael Window Use を統括するリモート MCP ハブ。'
     '最初に list_machines を呼んで利用可能な machine 名とオンライン状態を確認し、'
     '以降のすべてのツール呼び出しで machine 引数に対象マシン名を指定すること。'
+    'ウィンドウ観察・UI 操作・仮想入力は Azrael 系（context, list_windows, inspect, capture, batch, set_value, invoke, switched_input 等）、'
+    'アプリ起動終了・クリップボード・ブラウザ操作は cua-driver 系（launch_app, kill_app, list_apps, clipboard_*, browser_* 等）を使うこと。'
 )
 
 
@@ -77,8 +79,24 @@ def remote_from(request: Request) -> str:
     return request.client.host if request.client else '-'
 
 
+def _redact_obj(obj):
+    if isinstance(obj, dict):
+        out = {}
+        for k, v in obj.items():
+            if isinstance(k, str) and k.lower() in SENSITIVE_ARG_KEYS and isinstance(v, str):
+                out[k] = f'<redacted:{len(v)} chars>'
+            else:
+                out[k] = _redact_obj(v)
+        return out
+    if isinstance(obj, list):
+        return [_redact_obj(x) for x in obj]
+    if isinstance(obj, str) and len(obj) > 80:
+        return f'<str:{len(obj)} chars>'
+    return obj
+
+
 def sanitize_args_for_audit(arguments: dict) -> str:
-    """監査ログ用に引数を要約する（入力テキスト等の機密値はマスク）。"""
+    """監査ログ用に引数を要約する（ネストした入力テキスト等の機密値もマスク）。"""
     parts = []
     for k, v in arguments.items():
         if k == 'machine':
@@ -88,7 +106,7 @@ def sanitize_args_for_audit(arguments: dict) -> str:
         elif isinstance(v, str) and len(v) > 80:
             parts.append(f'{k}=<str:{len(v)} chars>')
         else:
-            parts.append(f'{k}={json.dumps(v, ensure_ascii=False)}')
+            parts.append(f'{k}={json.dumps(_redact_obj(v), ensure_ascii=False)}')
     return ' '.join(parts)[:300]
 
 
@@ -213,6 +231,8 @@ def build_hub_app(db_path: Path | None = None) -> Starlette:
                     'hostname': data.get('hostname'),
                     'driver_running': data.get('driver_running'),
                     'driver_version': data.get('driver_version'),
+                    'azrael_running': data.get('azrael_running'),
+                    'azrael_version': data.get('azrael_version'),
                 }
             return {
                 'name': full['name'],
@@ -563,6 +583,8 @@ def build_hub_app(db_path: Path | None = None) -> Starlette:
                     st = by_name.get(m['name'], {})
                     m['online'] = st.get('online', False)
                     m['driver_version'] = st.get('driver_version')
+                    m['azrael_version'] = st.get('azrael_version')
+                    m['azrael_running'] = st.get('azrael_running')
             return JSONResponse({'machines': machines})
         data = await read_admin_json(request)
         name, url, secret = data.get('name', ''), data.get('url', ''), data.get('secret', '')
