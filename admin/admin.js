@@ -130,11 +130,12 @@ async function loadMachines(check = false) {
     const tdOps = document.createElement('td');
     tdOps.className = 'btn-row';
     tdOps.appendChild(makeBtn('編集', '', () => openMachineEdit(m)));
-    if (check && m.online && m.azrael_stopped) {
-      tdOps.appendChild(makeBtn('Azrael 再開', '', async () => {
-        await api(`api/machines/${m.id}/azrael/resume`, { method: 'POST', body: '{}' });
+    if (check && m.online && m.azrael_version) {
+      const stopped = !!m.azrael_stopped;
+      tdOps.appendChild(makeBtn(stopped ? 'az再開' : 'az停止', '', async () => {
+        await api(`api/machines/${m.id}/azrael/${stopped ? 'resume' : 'stop'}`, { method: 'POST', body: '{}' });
         await loadMachines(true);
-        toast('Azrael を再開しました');
+        toast(stopped ? 'Azrael を再開しました' : 'Azrael を停止しました');
       }));
     }
     tdOps.appendChild(makeBtn(m.enabled ? '無効化' : '有効化', '', async () => {

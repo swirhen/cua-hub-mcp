@@ -622,8 +622,7 @@ def build_hub_app(db_path: Path | None = None) -> Starlette:
         rec = await asyncio.to_thread(store.delete_machine, mid)
         return JSONResponse({'machine': rec})
 
-    @admin_endpoint()
-    async def api_machine_azrael_resume(request: Request) -> Response:
+    async def _proxy_machine_azrael(request: Request, action: str) -> Response:
         await read_admin_json(request)
         mid = request.path_params['machine_id']
         machines = await asyncio.to_thread(store.list_machines)
@@ -635,7 +634,7 @@ def build_hub_app(db_path: Path | None = None) -> Starlette:
             raise AdminError(404, 'マシンが見つかりません')
         try:
             r = await http_client.post(
-                f'{full["url"]}/azrael/resume',
+                f'{full["url"]}/azrael/{action}',
                 headers={'Authorization': f'Bearer {full["secret"]}'},
                 timeout=15.0,
             )
@@ -645,7 +644,15 @@ def build_hub_app(db_path: Path | None = None) -> Starlette:
         except AdminError:
             raise
         except Exception as e:
-            raise AdminError(502, f'ノードへの再開要求に失敗しました: {e}')
+            raise AdminError(502, f'ノードへの要求に失敗しました: {e}')
+
+    @admin_endpoint()
+    async def api_machine_azrael_resume(request: Request) -> Response:
+        return await _proxy_machine_azrael(request, 'resume')
+
+    @admin_endpoint()
+    async def api_machine_azrael_stop(request: Request) -> Response:
+        return await _proxy_machine_azrael(request, 'stop')
 
     @admin_endpoint()
     async def api_tokens(request: Request) -> Response:
@@ -725,6 +732,7 @@ def build_hub_app(db_path: Path | None = None) -> Starlette:
             Route('/admin/api/machines/{machine_id:int}/update', api_machine_update, methods=['POST']),
             Route('/admin/api/machines/{machine_id:int}/delete', api_machine_delete, methods=['POST']),
             Route('/admin/api/machines/{machine_id:int}/azrael/resume', api_machine_azrael_resume, methods=['POST']),
+            Route('/admin/api/machines/{machine_id:int}/azrael/stop', api_machine_azrael_stop, methods=['POST']),
             Route('/admin/api/tokens', api_tokens, methods=['GET', 'POST']),
             Route('/admin/api/tokens/{token_id:int}/update', api_token_update, methods=['POST']),
             Route('/admin/api/tokens/{token_id:int}/delete', api_token_delete, methods=['POST']),

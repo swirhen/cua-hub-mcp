@@ -314,6 +314,9 @@ def run_tests() -> None:
                         r_res = c.post(f"/admin/api/machines/{hyb_m['id']}/azrael/resume", headers=csrf, json={})
                         assert r_res.status_code == 200 and r_res.json()['azrael_stopped'] is False, f"{r_res.status_code}: {r_res.text}"
                         assert json.loads(stopped_file.read_text(encoding='utf-8'))['stopped'] is False
+                        r_stop = c.post(f"/admin/api/machines/{hyb_m['id']}/azrael/stop", headers=csrf, json={})
+                        assert r_stop.status_code == 200 and r_stop.json()['azrael_stopped'] is True
+                        assert json.loads(stopped_file.read_text(encoding='utf-8'))['stopped'] is True
                     finally:
                         if old_env is None:
                             os.environ.pop('CUA_AZRAEL_STOPPED_FILE', None)

@@ -343,7 +343,7 @@ def build_node_app(
             }
         )
 
-    async def azrael_resume(request: Request) -> JSONResponse:
+    async def _azrael_set_stopped(request: Request, stopped: bool) -> JSONResponse:
         if not check_auth(request):
             return JSONResponse({'error': 'unauthorized'}, status_code=401)
         if az is None:
@@ -351,7 +351,8 @@ def build_node_app(
         p = _azrael_stopped_file()
         if p is not None:
             p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text('{"schema":1,"stopped":false}\n', encoding='utf-8')
+            val = 'true' if stopped else 'false'
+            p.write_text(f'{{"schema":1,"stopped":{val}}}\n', encoding='utf-8')
         await az.close()
         if sys.platform == 'win32' and 'WindowUseMCP' in (getattr(az, 'driver_bin', None) or ''):
             import subprocess
@@ -375,6 +376,12 @@ def build_node_app(
                 'azrael_running': az.running,
             }
         )
+
+    async def azrael_resume(request: Request) -> JSONResponse:
+        return await _azrael_set_stopped(request, False)
+
+    async def azrael_stop(request: Request) -> JSONResponse:
+        return await _azrael_set_stopped(request, True)
 
     async def tools(request: Request) -> JSONResponse:
         if not check_auth(request):
@@ -432,6 +439,7 @@ def build_node_app(
             Route('/tools', tools, methods=['GET']),
             Route('/call', call, methods=['POST']),
             Route('/azrael/resume', azrael_resume, methods=['POST']),
+            Route('/azrael/stop', azrael_stop, methods=['POST']),
         ],
         lifespan=lifespan,
     )

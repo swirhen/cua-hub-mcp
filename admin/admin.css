@@ -105,6 +105,8 @@ button.danger-solid { background: var(--danger); color: var(--on-danger); border
 .section-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
 .section-head h2 { margin: 0; }
 .btn-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+td.btn-row { flex-wrap: nowrap; white-space: nowrap; }
+td.btn-row button { white-space: nowrap; }
 .copy-row { display: flex; gap: 8px; }
 .mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 0.85rem; }
 .table-wrap { overflow-x: auto; }
