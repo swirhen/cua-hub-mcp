@@ -24,6 +24,7 @@ AI クライアント（Claude / Antigravity / Muse 等）
 - **監査ログ**: いつ・どの AI（トークン）・どの接続元が・どのマシンに・どのツールを呼んだかを SQLite に記録します（`text` や `password` 等の機密引数は `<redacted:N chars>` にマスク）。
 - **管理画面（`/admin/`）**: マシンの追加・編集・死活確認、トークンの発行・編集・URL コピー、監査ログの閲覧・絞り込みが可能（PBKDF2-SHA256 ログイン・CSRF 保護・OS のダークモード追従）。
 - **ブラウザ操作対応**: ノード側の `cua-driver` は既定で `mcp --grant existing-profile` で起動します。
+- **`Azrael Window Use MCP` 併用対応**: `%LOCALAPPDATA%\WindowUseMCP\WindowUseMCP.exe` が導入されたノードでは `cua-driver` と自動併用し、アプリ起動終了・クリップボード・ブラウザ等は `cua-driver`、ウィンドウ観察・UI 操作・仮想入力は `WindowUseMCP` へルーティングします。管理画面から「az停止」／「az再開」の切り替えも可能です。
 
 ---
 
@@ -89,20 +90,23 @@ location /cua_hub/admin/ {
    ```powershell
    irm https://cua.ai/driver/install.ps1 | iex
    ```
-3. リポジトリを配置し、Python venv を作成して依存パッケージを入れます:
+3. **`Azrael Window Use MCP`（日本語化フォーク版・任意）** を導入する場合は、`felrer/azrael-window-use` のフォークである `https://github.com/swirhen/azrael-window-use`（`ja` ブランチ）をビルド・配置します（UI・トレイ・メッセージ日本語化、手動終了時の停止抑止、ウィンドウ自動配置オン/オフ、異常終了時自動停止オン/オフ対応）。
+   - `git clone -b ja https://github.com/swirhen/azrael-window-use.git` → `npm ci` → `npm run build:native` → `node scripts/package.cjs --prepare --node <node.exeパス>` → `cargo build --release --manifest-path src-tauri/Cargo.toml` → `node scripts/package.cjs --host ...` で生成した `WindowUseMCP.exe` と `resources/` 一式を `%LOCALAPPDATA%\WindowUseMCP\` へ配置します。
+   - 設定画面（または UTF-8 BOM なしの `%APPDATA%\Azrael Window Use MCP\permissions.json`）で権限モードを「すべて許可（`full`）」に設定し、必要に応じて「ウィンドウを自動配置する」「異常終了時に自動停止する」を調整します。
+4. リポジトリを配置し、Python venv を作成して依存パッケージを入れます:
    ```powershell
    git clone https://github.com/<your-account>/cua-hub-mcp.git
    cd cua-hub-mcp
    python -m venv $HOME\.venv\cua-hub-mcp
    & $HOME\.venv\cua-hub-mcp\Scripts\python.exe -m pip install -r requirements.txt
    ```
-4. **管理者として開いた PowerShell** で常駐タスク登録とファイアウォール設定（Tailscale `100.64.0.0/10` からの 8016 番ポートのみ許可）を実行します:
+5. **管理者として開いた PowerShell** で常駐タスク登録とファイアウォール設定（Tailscale `100.64.0.0/10` からの 8016 番ポートのみ許可）を実行します:
    ```powershell
    powershell -ExecutionPolicy Bypass -File windows\install.ps1
    Start-ScheduledTask -TaskName cua-hub-node
    ```
    - 初回実行時に `%USERPROFILE%\.cua-hub-node\secret.txt` にノード認証用シークレットが自動生成されます。
-5. 中央ハブの管理画面（`https://example.com/cua_hub/admin/`）を開き、**マシン管理**から以下を登録して「死活確認」で `online` になることを確認します:
+6. 中央ハブの管理画面（`https://example.com/cua_hub/admin/`）を開き、**マシン管理**から以下を登録して「死活確認」で `online` になることを確認します:
    - **マシン名**: 任意の識別名（例: `win-main`）
    - **ノード URL**: `http://<WindowsマシンのTailscale IP>:8016`
    - **ノードシークレット**: `%USERPROFILE%\.cua-hub-node\secret.txt` の内容
@@ -146,6 +150,9 @@ location /cua_hub/admin/ {
 | `CUA_NODE_SECRET` | 必須 | Bearer 認証シークレット（未設定時は `CUA_NODE_SECRET_FILE` または `~/.cua-hub-node/secret.txt` を参照） |
 | `CUA_DRIVER_BIN` | 自動検出 | `cua-driver.exe` のパス |
 | `CUA_DRIVER_ARGS` | `mcp --grant existing-profile` | `cua-driver` に渡す引数 |
+| `CUA_AZRAEL_BIN` | 自動検出（`%LOCALAPPDATA%\WindowUseMCP\WindowUseMCP.exe`） | `WindowUseMCP.exe` のパス |
+| `CUA_AZRAEL_DISABLE` | 未設定 | `1` で Azrael Window Use 併用を無効化 |
+| `CUA_AZRAEL_STOPPED_FILE` | 自動検出（`%APPDATA%\Azrael Window Use MCP\stopped.json`） | Azrael 停止状態ファイルのパス |
 
 ---
 
