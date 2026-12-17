@@ -233,6 +233,7 @@ def build_hub_app(db_path: Path | None = None) -> Starlette:
                     'driver_version': data.get('driver_version'),
                     'azrael_running': data.get('azrael_running'),
                     'azrael_version': data.get('azrael_version'),
+                    'azrael_stopped': bool(data.get('azrael_stopped', False)),
                 }
             return {
                 'name': full['name'],
@@ -585,6 +586,7 @@ def build_hub_app(db_path: Path | None = None) -> Starlette:
                     m['driver_version'] = st.get('driver_version')
                     m['azrael_version'] = st.get('azrael_version')
                     m['azrael_running'] = st.get('azrael_running')
+                    m['azrael_stopped'] = st.get('azrael_stopped', False)
             return JSONResponse({'machines': machines})
         data = await read_admin_json(request)
         name, url, secret = data.get('name', ''), data.get('url', ''), data.get('secret', '')
@@ -619,6 +621,31 @@ def build_hub_app(db_path: Path | None = None) -> Starlette:
         mid = request.path_params['machine_id']
         rec = await asyncio.to_thread(store.delete_machine, mid)
         return JSONResponse({'machine': rec})
+
+    @admin_endpoint()
+    async def api_machine_azrael_resume(request: Request) -> Response:
+        await read_admin_json(request)
+        mid = request.path_params['machine_id']
+        machines = await asyncio.to_thread(store.list_machines)
+        target = next((m for m in machines if m['id'] == mid), None)
+        if not target:
+            raise AdminError(404, 'マシンが見つかりません')
+        full = await asyncio.to_thread(store.get_machine_by_name, target['name'])
+        if not full:
+            raise AdminError(404, 'マシンが見つかりません')
+        try:
+            r = await http_client.post(
+                f'{full["url"]}/azrael/resume',
+                headers={'Authorization': f'Bearer {full["secret"]}'},
+                timeout=15.0,
+            )
+            if r.status_code != 200:
+                raise AdminError(502, f'ノードからエラー応答 (HTTP {r.status_code})')
+            return JSONResponse(r.json())
+        except AdminError:
+            raise
+        except Exception as e:
+            raise AdminError(502, f'ノードへの再開要求に失敗しました: {e}')
 
     @admin_endpoint()
     async def api_tokens(request: Request) -> Response:
@@ -697,6 +724,7 @@ def build_hub_app(db_path: Path | None = None) -> Starlette:
             Route('/admin/api/machines', api_machines, methods=['GET', 'POST']),
             Route('/admin/api/machines/{machine_id:int}/update', api_machine_update, methods=['POST']),
             Route('/admin/api/machines/{machine_id:int}/delete', api_machine_delete, methods=['POST']),
+            Route('/admin/api/machines/{machine_id:int}/azrael/resume', api_machine_azrael_resume, methods=['POST']),
             Route('/admin/api/tokens', api_tokens, methods=['GET', 'POST']),
             Route('/admin/api/tokens/{token_id:int}/update', api_token_update, methods=['POST']),
             Route('/admin/api/tokens/{token_id:int}/delete', api_token_delete, methods=['POST']),

@@ -307,6 +307,25 @@ def build_node_app(
         token = auth[7:].strip()
         return hmac.compare_digest(token.encode('utf-8'), secret.encode('utf-8'))
 
+    def _azrael_stopped_file() -> Path | None:
+        override = os.environ.get('CUA_AZRAEL_STOPPED_FILE')
+        if override:
+            return Path(override)
+        appdata = os.environ.get('APPDATA')
+        if not appdata:
+            return None
+        return Path(appdata) / 'Azrael Window Use MCP' / 'stopped.json'
+
+    def _is_azrael_stopped() -> bool:
+        p = _azrael_stopped_file()
+        if p is None or not p.exists():
+            return False
+        try:
+            data = json.loads(p.read_text(encoding='utf-8'))
+            return data.get('schema') != 1 or data.get('stopped') is not False
+        except Exception:
+            return True
+
     async def health(request: Request) -> JSONResponse:
         if not check_auth(request):
             return JSONResponse({'error': 'unauthorized'}, status_code=401)
@@ -319,7 +338,30 @@ def build_node_app(
                 'azrael_enabled': az is not None,
                 'azrael_running': az.running if az else False,
                 'azrael_version': az.driver_version if az else None,
+                'azrael_stopped': _is_azrael_stopped() if az is not None else False,
                 'uptime_sec': int(time.time() - drv.started_at),
+            }
+        )
+
+    async def azrael_resume(request: Request) -> JSONResponse:
+        if not check_auth(request):
+            return JSONResponse({'error': 'unauthorized'}, status_code=401)
+        if az is None:
+            return JSONResponse({'error': 'azrael is not enabled'}, status_code=400)
+        p = _azrael_stopped_file()
+        if p is not None:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text('{"schema":1,"stopped":false}\n', encoding='utf-8')
+        await az.close()
+        try:
+            await get_merged_tools(refresh=True)
+        except Exception as e:
+            return JSONResponse({'error': f'azrael restart failed: {e}'}, status_code=502)
+        return JSONResponse(
+            {
+                'ok': True,
+                'azrael_stopped': _is_azrael_stopped(),
+                'azrael_running': az.running,
             }
         )
 
@@ -378,6 +420,7 @@ def build_node_app(
             Route('/health', health, methods=['GET']),
             Route('/tools', tools, methods=['GET']),
             Route('/call', call, methods=['POST']),
+            Route('/azrael/resume', azrael_resume, methods=['POST']),
         ],
         lifespan=lifespan,
     )

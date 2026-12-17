@@ -301,6 +301,24 @@ def run_tests() -> None:
                     logs2 = json.dumps(c.get('/admin/api/audit').json()['logs'], ensure_ascii=False)
                     assert 'nested-secret-xyz' not in logs2
                     assert '<redacted:17 chars>' in logs2
+
+                    # 20. 管理画面からの Azrael 停止状態確認と再開
+                    stopped_file = tmp_path / 'az_stopped.json'
+                    stopped_file.write_text('{"schema":1,"stopped":true}\n', encoding='utf-8')
+                    old_env = os.environ.get('CUA_AZRAEL_STOPPED_FILE')
+                    os.environ['CUA_AZRAEL_STOPPED_FILE'] = str(stopped_file)
+                    try:
+                        m_check = c.get('/admin/api/machines?check=1').json()['machines']
+                        hyb_m = next(x for x in m_check if x['name'] == 'win-hyb')
+                        assert hyb_m['azrael_stopped'] is True
+                        r_res = c.post(f"/admin/api/machines/{hyb_m['id']}/azrael/resume", headers=csrf, json={})
+                        assert r_res.status_code == 200 and r_res.json()['azrael_stopped'] is False, f"{r_res.status_code}: {r_res.text}"
+                        assert json.loads(stopped_file.read_text(encoding='utf-8'))['stopped'] is False
+                    finally:
+                        if old_env is None:
+                            os.environ.pop('CUA_AZRAEL_STOPPED_FILE', None)
+                        else:
+                            os.environ['CUA_AZRAEL_STOPPED_FILE'] = old_env
                 finally:
                     s_hyb.should_exit = True
 
