@@ -353,6 +353,17 @@ def build_node_app(
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text('{"schema":1,"stopped":false}\n', encoding='utf-8')
         await az.close()
+        if sys.platform == 'win32' and 'WindowUseMCP' in (getattr(az, 'driver_bin', None) or ''):
+            import subprocess
+            subprocess.run(
+                [
+                    'powershell', '-NoProfile', '-Command',
+                    "Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -like '*WindowUseMCP*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }",
+                ],
+                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+                check=False,
+            )
+            await asyncio.sleep(0.5)
         try:
             await get_merged_tools(refresh=True)
         except Exception as e:
