@@ -97,6 +97,30 @@ class CuaDriverError(Exception):
     pass
 
 
+def detect_default_driver_args(driver_bin: str) -> list[str]:
+    """CUA_DRIVER_ARGS 未指定時、0.77+ で追加された --legacy-mcp に対応していれば自動付与する。"""
+    env_raw = os.environ.get('CUA_DRIVER_ARGS', '').strip()
+    if env_raw:
+        return shlex.split(env_raw)
+    base_args = ['mcp', '--grant', 'existing-profile']
+    try:
+        extra = {'creationflags': subprocess.CREATE_NO_WINDOW} if sys.platform == 'win32' else {}
+        proc = subprocess.run(
+            [driver_bin, 'mcp', '--help'],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+            **extra,
+        )
+        help_text = (proc.stdout or '') + '\n' + (proc.stderr or '')
+        if '--legacy-mcp' in help_text:
+            return ['mcp', '--legacy-mcp', '--grant', 'existing-profile']
+    except Exception:
+        pass
+    return base_args
+
+
 class CuaDriverClient:
     """stdio MCP 子プロセス（cua-driver / az_window_use）を持続的に管理し、JSON-RPC を直列実行する。"""
 
@@ -112,8 +136,7 @@ class CuaDriverClient:
         if driver_args is not None:
             self.driver_args = driver_args
         else:
-            raw_args = os.environ.get('CUA_DRIVER_ARGS', 'mcp --grant existing-profile').strip()
-            self.driver_args = shlex.split(raw_args) if raw_args else ['mcp', '--grant', 'existing-profile']
+            self.driver_args = detect_default_driver_args(self.driver_bin)
         self._proc: asyncio.subprocess.Process | None = None
         self._lock = asyncio.Lock()
         self._next_id = 1
