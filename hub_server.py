@@ -36,7 +36,7 @@ ADMIN_DIR = REPO_DIR / 'admin'
 PORT = int(os.environ.get('CUA_HUB_PORT', '8015'))
 HOST = os.environ.get('CUA_HUB_HOST', '127.0.0.1')
 DB_PATH = Path(os.environ.get('CUA_HUB_DB', REPO_DIR / 'data' / 'hub.db'))
-CONNECTOR_PATH = re.compile(r'^/mcp/([0-9a-f]{64})(?:/(az))?/?$')
+CONNECTOR_PATH = re.compile(r'^/mcp/([0-9a-f]{64})/?$')
 MAX_MCP_BODY = 32 * 1024 * 1024
 MAX_ADMIN_BODY = 8 * 1024
 TOOLS_CACHE_TTL = 300.0
@@ -64,11 +64,9 @@ LIST_MACHINES_TOOL = {
 }
 
 HUB_INSTRUCTIONS = (
-    '複数台の Windows マシン上の cua-driver と Azrael Window Use を統括するリモート MCP ハブ。'
+    '複数台の Windows マシン上の cua-driver を統括するリモート MCP ハブ。'
     '最初に list_machines を呼んで利用可能な machine 名とオンライン状態を確認し、'
     '以降のすべてのツール呼び出しで machine 引数に対象マシン名を指定すること。'
-    'ウィンドウ観察・UI 操作・仮想入力は Azrael 系（context, list_windows, inspect, capture, batch, set_value, invoke, switched_input 等）、'
-    'アプリ起動終了・クリップボード・ブラウザ操作は cua-driver 系（launch_app, kill_app, list_apps, clipboard_*, browser_* 等）を使うこと。'
 )
 
 
@@ -177,44 +175,39 @@ def error_resp(status: int, message: str) -> Response:
 def build_hub_app(db_path: Path | None = None) -> Starlette:
     store = HubStore(db_path or DB_PATH)
     http_client = httpx.AsyncClient(timeout=httpx.Timeout(120.0, connect=5.0))
-    tools_cache: dict[str, dict] = {
-        'default': {'tools': [copy.deepcopy(LIST_MACHINES_TOOL)], 'raw': [], 'fetched_at': 0.0},
-        'az': {'tools': [copy.deepcopy(LIST_MACHINES_TOOL)], 'raw': [], 'fetched_at': 0.0},
-    }
+    tools_cache: dict = {'tools': [copy.deepcopy(LIST_MACHINES_TOOL)], 'raw': [], 'fetched_at': 0.0}
     tools_lock = asyncio.Lock()
     login_failures: dict[str, list[float]] = {}
 
-    async def refresh_tools(force: bool = False, backend: str = 'default') -> list[dict]:
-        slot = tools_cache.setdefault(backend, {'tools': [copy.deepcopy(LIST_MACHINES_TOOL)], 'raw': [], 'fetched_at': 0.0})
+    async def refresh_tools(force: bool = False) -> list[dict]:
         now = time.time()
-        if not force and slot['raw'] and (now - slot['fetched_at'] < TOOLS_CACHE_TTL):
-            return slot['tools']
+        if not force and tools_cache['raw'] and (now - tools_cache['fetched_at'] < TOOLS_CACHE_TTL):
+            return tools_cache['tools']
         async with tools_lock:
             now = time.time()
-            if not force and slot['raw'] and (now - slot['fetched_at'] < TOOLS_CACHE_TTL):
-                return slot['tools']
+            if not force and tools_cache['raw'] and (now - tools_cache['fetched_at'] < TOOLS_CACHE_TTL):
+                return tools_cache['tools']
             machines = store.list_machines(only_enabled=True)
-            query = '?backend=az' if backend == 'az' else ''
             for m in machines:
                 full = store.get_machine_by_name(m['name'])
                 if not full:
                     continue
                 try:
                     r = await http_client.get(
-                        f'{full["url"]}/tools{query}',
+                        f'{full["url"]}/tools',
                         headers={'Authorization': f'Bearer {full["secret"]}'},
                         timeout=5.0,
                     )
                     if r.status_code == 200:
                         raw = r.json().get('tools', [])
                         if isinstance(raw, list) and raw:
-                            slot['raw'] = raw
-                            slot['tools'] = inject_machine_param(raw)
-                            slot['fetched_at'] = time.time()
-                            return slot['tools']
+                            tools_cache['raw'] = raw
+                            tools_cache['tools'] = inject_machine_param(raw)
+                            tools_cache['fetched_at'] = time.time()
+                            return tools_cache['tools']
                 except Exception as e:
-                    LOG.warning('マシン %s からツール一覧取得失敗 (backend=%s): %s', m['name'], backend, e)
-            return slot['tools']
+                    LOG.warning('マシン %s からツール一覧取得失敗: %s', m['name'], e)
+            return tools_cache['tools']
 
     async def check_machine_health(m_name: str) -> dict:
         full = store.get_machine_by_name(m_name)
@@ -236,9 +229,6 @@ def build_hub_app(db_path: Path | None = None) -> Starlette:
                     'hostname': data.get('hostname'),
                     'driver_running': data.get('driver_running'),
                     'driver_version': data.get('driver_version'),
-                    'azrael_running': data.get('azrael_running'),
-                    'azrael_version': data.get('azrael_version'),
-                    'azrael_stopped': bool(data.get('azrael_stopped', False)),
                 }
             return {
                 'name': full['name'],
@@ -261,7 +251,6 @@ def build_hub_app(db_path: Path | None = None) -> Starlette:
         m = CONNECTOR_PATH.match(request.url.path)
         if not m:
             return PlainTextResponse('not found', status_code=404)
-        backend = m.group(2) or 'default'
         token = await asyncio.to_thread(store.authenticate, m.group(1))
         if token is None:
             return PlainTextResponse('not found', status_code=404)
@@ -303,7 +292,7 @@ def build_hub_app(db_path: Path | None = None) -> Starlette:
             return JSONResponse({'jsonrpc': '2.0', 'id': req_id, 'result': {}})
 
         if method == 'tools/list':
-            all_tools = await refresh_tools(backend=backend)
+            all_tools = await refresh_tools()
             if token['read_only']:
                 visible = [t for t in all_tools if t.get('name') == 'list_machines' or is_readonly_tool(t)]
             else:
@@ -412,7 +401,7 @@ def build_hub_app(db_path: Path | None = None) -> Starlette:
 
             # read_only トークンチェック
             if token['read_only']:
-                all_tools = await refresh_tools(backend=backend)
+                all_tools = await refresh_tools()
                 matched = next((t for t in all_tools if t.get('name') == tool_name), None)
                 if matched is None or not is_readonly_tool(matched):
                     dur = int((time.monotonic() - t0) * 1000)
@@ -435,16 +424,11 @@ def build_hub_app(db_path: Path | None = None) -> Starlette:
             # machine 引数を除いてノードへ中継
             forwarded_args = {k: v for k, v in arguments.items() if k != 'machine'}
             arg_summary = sanitize_args_for_audit(arguments)
-            if backend == 'az':
-                arg_summary = f'[az] {arg_summary}'.strip()
-            call_payload = {'name': tool_name, 'arguments': forwarded_args}
-            if backend == 'az':
-                call_payload['backend'] = 'az'
             try:
                 r = await http_client.post(
                     f'{machine["url"]}/call',
                     headers={'Authorization': f'Bearer {machine["secret"]}'},
-                    json=call_payload,
+                    json={'name': tool_name, 'arguments': forwarded_args},
                 )
                 dur = int((time.monotonic() - t0) * 1000)
                 if r.status_code != 200:
@@ -595,9 +579,6 @@ def build_hub_app(db_path: Path | None = None) -> Starlette:
                     st = by_name.get(m['name'], {})
                     m['online'] = st.get('online', False)
                     m['driver_version'] = st.get('driver_version')
-                    m['azrael_version'] = st.get('azrael_version')
-                    m['azrael_running'] = st.get('azrael_running')
-                    m['azrael_stopped'] = st.get('azrael_stopped', False)
             return JSONResponse({'machines': machines})
         data = await read_admin_json(request)
         name, url, secret = data.get('name', ''), data.get('url', ''), data.get('secret', '')
@@ -632,38 +613,6 @@ def build_hub_app(db_path: Path | None = None) -> Starlette:
         mid = request.path_params['machine_id']
         rec = await asyncio.to_thread(store.delete_machine, mid)
         return JSONResponse({'machine': rec})
-
-    async def _proxy_machine_azrael(request: Request, action: str) -> Response:
-        await read_admin_json(request)
-        mid = request.path_params['machine_id']
-        machines = await asyncio.to_thread(store.list_machines)
-        target = next((m for m in machines if m['id'] == mid), None)
-        if not target:
-            raise AdminError(404, 'マシンが見つかりません')
-        full = await asyncio.to_thread(store.get_machine_by_name, target['name'])
-        if not full:
-            raise AdminError(404, 'マシンが見つかりません')
-        try:
-            r = await http_client.post(
-                f'{full["url"]}/azrael/{action}',
-                headers={'Authorization': f'Bearer {full["secret"]}'},
-                timeout=15.0,
-            )
-            if r.status_code != 200:
-                raise AdminError(502, f'ノードからエラー応答 (HTTP {r.status_code})')
-            return JSONResponse(r.json())
-        except AdminError:
-            raise
-        except Exception as e:
-            raise AdminError(502, f'ノードへの要求に失敗しました: {e}')
-
-    @admin_endpoint()
-    async def api_machine_azrael_resume(request: Request) -> Response:
-        return await _proxy_machine_azrael(request, 'resume')
-
-    @admin_endpoint()
-    async def api_machine_azrael_stop(request: Request) -> Response:
-        return await _proxy_machine_azrael(request, 'stop')
 
     @admin_endpoint()
     async def api_tokens(request: Request) -> Response:
@@ -721,8 +670,7 @@ def build_hub_app(db_path: Path | None = None) -> Starlette:
     @admin_endpoint()
     async def api_tools_refresh(request: Request) -> Response:
         await read_admin_json(request)
-        tools = await refresh_tools(force=True, backend='default')
-        await refresh_tools(force=True, backend='az')
+        tools = await refresh_tools(force=True)
         return JSONResponse({'count': len(tools)})
 
     @asynccontextmanager
@@ -734,8 +682,6 @@ def build_hub_app(db_path: Path | None = None) -> Starlette:
         routes=[
             Route('/mcp/{token:str}', handle_mcp, methods=['POST']),
             Route('/mcp/{token:str}/', handle_mcp, methods=['POST']),
-            Route('/mcp/{token:str}/az', handle_mcp, methods=['POST']),
-            Route('/mcp/{token:str}/az/', handle_mcp, methods=['POST']),
             Route('/admin', admin_page, methods=['GET']),
             Route('/admin/', admin_page, methods=['GET']),
             Route('/admin/{name:str}', admin_asset, methods=['GET']),
@@ -745,8 +691,6 @@ def build_hub_app(db_path: Path | None = None) -> Starlette:
             Route('/admin/api/machines', api_machines, methods=['GET', 'POST']),
             Route('/admin/api/machines/{machine_id:int}/update', api_machine_update, methods=['POST']),
             Route('/admin/api/machines/{machine_id:int}/delete', api_machine_delete, methods=['POST']),
-            Route('/admin/api/machines/{machine_id:int}/azrael/resume', api_machine_azrael_resume, methods=['POST']),
-            Route('/admin/api/machines/{machine_id:int}/azrael/stop', api_machine_azrael_stop, methods=['POST']),
             Route('/admin/api/tokens', api_tokens, methods=['GET', 'POST']),
             Route('/admin/api/tokens/{token_id:int}/update', api_token_update, methods=['POST']),
             Route('/admin/api/tokens/{token_id:int}/delete', api_token_delete, methods=['POST']),

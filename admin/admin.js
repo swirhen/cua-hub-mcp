@@ -116,12 +116,7 @@ async function loadMachines(check = false) {
     tdEn.appendChild(makeBadge(m.enabled ? '有効' : '無効', m.enabled ? 'ok' : 'off'));
     const tdOn = document.createElement('td');
     if (check) {
-      const ver = m.azrael_version ? `${m.driver_version || '?'} / az ${m.azrael_version}` : (m.driver_version || '?');
-      tdOn.appendChild(makeBadge(m.online ? `online (${ver})` : 'offline', m.online ? 'ok' : 'off'));
-      if (m.online && m.azrael_stopped) {
-        tdOn.appendChild(document.createTextNode(' '));
-        tdOn.appendChild(makeBadge('Azrael 停止中', 'off'));
-      }
+      tdOn.appendChild(makeBadge(m.online ? `online (${m.driver_version || '?'})` : 'offline', m.online ? 'ok' : 'off'));
     } else {
       tdOn.textContent = '-';
     }
@@ -130,14 +125,6 @@ async function loadMachines(check = false) {
     const tdOps = document.createElement('td');
     tdOps.className = 'btn-row';
     tdOps.appendChild(makeBtn('編集', '', () => openMachineEdit(m)));
-    if (check && m.online && m.azrael_version) {
-      const stopped = !!m.azrael_stopped;
-      tdOps.appendChild(makeBtn(stopped ? 'az再開' : 'az停止', '', async () => {
-        await api(`api/machines/${m.id}/azrael/${stopped ? 'resume' : 'stop'}`, { method: 'POST', body: '{}' });
-        await loadMachines(true);
-        toast(stopped ? 'Azrael を再開しました' : 'Azrael を停止しました');
-      }));
-    }
     tdOps.appendChild(makeBtn(m.enabled ? '無効化' : '有効化', '', async () => {
       await api(`api/machines/${m.id}/update`, { method: 'POST', body: JSON.stringify({ enabled: !m.enabled }) });
       await loadMachines(check);
