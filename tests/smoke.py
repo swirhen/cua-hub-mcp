@@ -279,35 +279,42 @@ def run_tests() -> None:
                     c.post('/admin/api/machines', headers=csrf, json={'name': 'win-hyb', 'url': 'http://127.0.0.1:18018', 'secret': 'sec-hyb', 'note': 'hyb'})
                     # ツール一覧はキャッシュを強制更新して確認
                     c.post('/admin/api/tools/refresh', headers=csrf, json={})
+                    # 既定（cua-driver 優先）: 重複ツールは cua-driver、Azrael 固有ツールのみ追加
                     r_hyb_tools = c.post(f'/mcp/{t_full}', json={'jsonrpc': '2.0', 'id': 12, 'method': 'tools/list'})
                     hyb_names = [t['name'] for t in r_hyb_tools.json()['result']['tools']]
-                    assert 'list_apps' in hyb_names and 'list_windows' in hyb_names and 'batch' in hyb_names
-                    assert 'type_text' not in hyb_names and 'ui_operation' not in hyb_names
+                    assert 'list_apps' in hyb_names and 'type_text' in hyb_names and 'batch' in hyb_names
+                    assert 'ui_operation' not in hyb_names
+
+                    # /mcp/<token>/az（Azrael 優先）: type_text は隠れ、list_windows・batch は Azrael
+                    r_az_tools = c.post(f'/mcp/{t_full}/az', json={'jsonrpc': '2.0', 'id': 13, 'method': 'tools/list'})
+                    az_names = [t['name'] for t in r_az_tools.json()['result']['tools']]
+                    assert 'list_apps' in az_names and 'list_windows' in az_names and 'batch' in az_names
+                    assert 'type_text' not in az_names and 'ui_operation' not in az_names
 
                     # read_only トークンで list_windows は許可、batch は拒否
                     c.post(f'/admin/api/tokens/{t_ro_id}/update', headers=csrf, json={'read_only': True})
-                    r_hyb_ro = c.post(f'/mcp/{t_ro}', json={'jsonrpc': '2.0', 'id': 13, 'method': 'tools/list'})
+                    r_hyb_ro = c.post(f'/mcp/{t_ro}/az', json={'jsonrpc': '2.0', 'id': 14, 'method': 'tools/list'})
                     hyb_ro_names = [t['name'] for t in r_hyb_ro.json()['result']['tools']]
                     assert 'list_windows' in hyb_ro_names and 'batch' not in hyb_ro_names
 
-                    # batch のネストした text が監査ログでマスクされること
+                    # 既定 URL でも Azrael 固有の batch が Azrael へルーティングされ、ネスト text がマスクされること
                     r_batch = c.post(f'/mcp/{t_full}', json={
-                        'jsonrpc': '2.0', 'id': 14, 'method': 'tools/call',
+                        'jsonrpc': '2.0', 'id': 15, 'method': 'tools/call',
                         'params': {'name': 'batch', 'arguments': {'machine': 'win-hyb', 'steps': [{'action': 'text', 'text': 'nested-secret-xyz'}]}},
                     })
                     assert r_batch.json()['result']['isError'] is False
                     assert 'az batch on win-hyb: 1 steps' in r_batch.json()['result']['content'][0]['text']
 
-                    # /mcp/<token>/cua で cua-driver 単体モードになること
-                    r_cua_tools = c.post(f'/mcp/{t_full}/cua', json={'jsonrpc': '2.0', 'id': 15, 'method': 'tools/list'})
-                    cua_names = [t['name'] for t in r_cua_tools.json()['result']['tools']]
-                    assert 'type_text' in cua_names and 'batch' not in cua_names
-                    r_cua_call = c.post(f'/mcp/{t_full}/cua', json={
+                    # 既定 URL で type_text は cua-driver へルーティングされること
+                    r_cua_call = c.post(f'/mcp/{t_full}', json={
                         'jsonrpc': '2.0', 'id': 16, 'method': 'tools/call',
                         'params': {'name': 'type_text', 'arguments': {'machine': 'win-hyb', 'text': 'cua-only-secret'}},
                     })
                     assert r_cua_call.json()['result']['isError'] is False
                     assert 'typed on win-hyb: 15 chars' in r_cua_call.json()['result']['content'][0]['text']
+
+                    # /mcp/<token>/cua は削除されて 404
+                    assert c.post(f'/mcp/{t_full}/cua', json={'jsonrpc': '2.0', 'id': 17, 'method': 'tools/list'}).status_code == 404
 
                     logs2 = json.dumps(c.get('/admin/api/audit').json()['logs'], ensure_ascii=False)
                     assert 'nested-secret-xyz' not in logs2

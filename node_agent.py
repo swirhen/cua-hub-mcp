@@ -267,9 +267,12 @@ def build_node_app(
         if az_bin:
             az = CuaDriverClient(az_bin, ['--mcp'], label='az_window_use')
     az_tool_names: set[str] = set()
+    cua_tool_names: set[str] = set()
 
-    async def get_merged_tools(refresh: bool = False) -> list[dict]:
+    async def get_merged_tools(refresh: bool = False, prefer: str = 'cua') -> list[dict]:
         cua_tools = await drv.list_tools(refresh=refresh)
+        cua_tool_names.clear()
+        cua_tool_names.update(t.get('name', '') for t in cua_tools if t.get('name'))
         if az is None:
             az_tool_names.clear()
             return cua_tools
@@ -294,11 +297,15 @@ def build_node_app(
             next_az_names.add(tname)
         az_tool_names.clear()
         az_tool_names.update(next_az_names)
-        filtered_cua = [
-            t for t in cua_tools
-            if t.get('name') not in AZRAEL_REPLACED_CUA_TOOLS and t.get('name') not in az_tool_names
-        ]
-        return filtered_cua + annotated_az
+        if prefer == 'az':
+            filtered_cua = [
+                t for t in cua_tools
+                if t.get('name') not in AZRAEL_REPLACED_CUA_TOOLS and t.get('name') not in az_tool_names
+            ]
+            return filtered_cua + annotated_az
+        # 既定（cua-driver 優先）: 重複ツールは cua-driver を使い、Azrael 固有ツールのみ追加
+        az_only = [t for t in annotated_az if t.get('name') not in cua_tool_names]
+        return cua_tools + az_only
 
     def check_auth(request: Request) -> bool:
         auth = request.headers.get('authorization', '')
@@ -387,12 +394,9 @@ def build_node_app(
         if not check_auth(request):
             return JSONResponse({'error': 'unauthorized'}, status_code=401)
         refresh = request.query_params.get('refresh') == '1'
-        backend = request.query_params.get('backend', 'default')
+        prefer = 'az' if request.query_params.get('backend') == 'az' else 'cua'
         try:
-            if backend == 'cua':
-                tool_list = await drv.list_tools(refresh=refresh)
-            else:
-                tool_list = await get_merged_tools(refresh=refresh)
+            tool_list = await get_merged_tools(refresh=refresh, prefer=prefer)
             return JSONResponse({'tools': tool_list})
         except Exception as e:
             return JSONResponse({'error': str(e)}, status_code=502)
@@ -409,15 +413,15 @@ def build_node_app(
         backend = body.get('backend', 'default')
         if not isinstance(name, str) or not name or not isinstance(arguments, dict):
             return JSONResponse({'error': 'name and arguments required'}, status_code=400)
-        if backend == 'cua':
-            target = drv
-        else:
-            if az is not None and not az_tool_names:
-                try:
-                    await get_merged_tools()
-                except Exception:
-                    pass
+        if not cua_tool_names or (az is not None and not az_tool_names):
+            try:
+                await get_merged_tools()
+            except Exception:
+                pass
+        if backend == 'az':
             target = az if (az is not None and name in az_tool_names) else drv
+        else:
+            target = az if (az is not None and name in az_tool_names and name not in cua_tool_names) else drv
         try:
             res = await target.call_tool(name, arguments)
             return JSONResponse(res)
