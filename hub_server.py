@@ -36,7 +36,7 @@ ADMIN_DIR = REPO_DIR / 'admin'
 PORT = int(os.environ.get('CUA_HUB_PORT', '8015'))
 HOST = os.environ.get('CUA_HUB_HOST', '127.0.0.1')
 DB_PATH = Path(os.environ.get('CUA_HUB_DB', REPO_DIR / 'data' / 'hub.db'))
-CONNECTOR_PATH = re.compile(r'^/mcp/([0-9a-f]{64})/?$')
+CONNECTOR_PATH = re.compile(r'^/mcp/([0-9a-f]{64})(?:/(cua))?/?$')
 MAX_MCP_BODY = 32 * 1024 * 1024
 MAX_ADMIN_BODY = 8 * 1024
 TOOLS_CACHE_TTL = 300.0
@@ -177,39 +177,44 @@ def error_resp(status: int, message: str) -> Response:
 def build_hub_app(db_path: Path | None = None) -> Starlette:
     store = HubStore(db_path or DB_PATH)
     http_client = httpx.AsyncClient(timeout=httpx.Timeout(120.0, connect=5.0))
-    tools_cache: dict = {'tools': [copy.deepcopy(LIST_MACHINES_TOOL)], 'raw': [], 'fetched_at': 0.0}
+    tools_cache: dict[str, dict] = {
+        'default': {'tools': [copy.deepcopy(LIST_MACHINES_TOOL)], 'raw': [], 'fetched_at': 0.0},
+        'cua': {'tools': [copy.deepcopy(LIST_MACHINES_TOOL)], 'raw': [], 'fetched_at': 0.0},
+    }
     tools_lock = asyncio.Lock()
     login_failures: dict[str, list[float]] = {}
 
-    async def refresh_tools(force: bool = False) -> list[dict]:
+    async def refresh_tools(force: bool = False, backend: str = 'default') -> list[dict]:
+        slot = tools_cache.setdefault(backend, {'tools': [copy.deepcopy(LIST_MACHINES_TOOL)], 'raw': [], 'fetched_at': 0.0})
         now = time.time()
-        if not force and tools_cache['raw'] and (now - tools_cache['fetched_at'] < TOOLS_CACHE_TTL):
-            return tools_cache['tools']
+        if not force and slot['raw'] and (now - slot['fetched_at'] < TOOLS_CACHE_TTL):
+            return slot['tools']
         async with tools_lock:
             now = time.time()
-            if not force and tools_cache['raw'] and (now - tools_cache['fetched_at'] < TOOLS_CACHE_TTL):
-                return tools_cache['tools']
+            if not force and slot['raw'] and (now - slot['fetched_at'] < TOOLS_CACHE_TTL):
+                return slot['tools']
             machines = store.list_machines(only_enabled=True)
+            query = '?backend=cua' if backend == 'cua' else ''
             for m in machines:
                 full = store.get_machine_by_name(m['name'])
                 if not full:
                     continue
                 try:
                     r = await http_client.get(
-                        f'{full["url"]}/tools',
+                        f'{full["url"]}/tools{query}',
                         headers={'Authorization': f'Bearer {full["secret"]}'},
                         timeout=5.0,
                     )
                     if r.status_code == 200:
                         raw = r.json().get('tools', [])
                         if isinstance(raw, list) and raw:
-                            tools_cache['raw'] = raw
-                            tools_cache['tools'] = inject_machine_param(raw)
-                            tools_cache['fetched_at'] = time.time()
-                            return tools_cache['tools']
+                            slot['raw'] = raw
+                            slot['tools'] = inject_machine_param(raw)
+                            slot['fetched_at'] = time.time()
+                            return slot['tools']
                 except Exception as e:
-                    LOG.warning('マシン %s からツール一覧取得失敗: %s', m['name'], e)
-            return tools_cache['tools']
+                    LOG.warning('マシン %s からツール一覧取得失敗 (backend=%s): %s', m['name'], backend, e)
+            return slot['tools']
 
     async def check_machine_health(m_name: str) -> dict:
         full = store.get_machine_by_name(m_name)
@@ -256,6 +261,7 @@ def build_hub_app(db_path: Path | None = None) -> Starlette:
         m = CONNECTOR_PATH.match(request.url.path)
         if not m:
             return PlainTextResponse('not found', status_code=404)
+        backend = m.group(2) or 'default'
         token = await asyncio.to_thread(store.authenticate, m.group(1))
         if token is None:
             return PlainTextResponse('not found', status_code=404)
@@ -297,7 +303,7 @@ def build_hub_app(db_path: Path | None = None) -> Starlette:
             return JSONResponse({'jsonrpc': '2.0', 'id': req_id, 'result': {}})
 
         if method == 'tools/list':
-            all_tools = await refresh_tools()
+            all_tools = await refresh_tools(backend=backend)
             if token['read_only']:
                 visible = [t for t in all_tools if t.get('name') == 'list_machines' or is_readonly_tool(t)]
             else:
@@ -406,7 +412,7 @@ def build_hub_app(db_path: Path | None = None) -> Starlette:
 
             # read_only トークンチェック
             if token['read_only']:
-                all_tools = await refresh_tools()
+                all_tools = await refresh_tools(backend=backend)
                 matched = next((t for t in all_tools if t.get('name') == tool_name), None)
                 if matched is None or not is_readonly_tool(matched):
                     dur = int((time.monotonic() - t0) * 1000)
@@ -429,11 +435,16 @@ def build_hub_app(db_path: Path | None = None) -> Starlette:
             # machine 引数を除いてノードへ中継
             forwarded_args = {k: v for k, v in arguments.items() if k != 'machine'}
             arg_summary = sanitize_args_for_audit(arguments)
+            if backend == 'cua':
+                arg_summary = f'[cua] {arg_summary}'.strip()
+            call_payload = {'name': tool_name, 'arguments': forwarded_args}
+            if backend == 'cua':
+                call_payload['backend'] = 'cua'
             try:
                 r = await http_client.post(
                     f'{machine["url"]}/call',
                     headers={'Authorization': f'Bearer {machine["secret"]}'},
-                    json={'name': tool_name, 'arguments': forwarded_args},
+                    json=call_payload,
                 )
                 dur = int((time.monotonic() - t0) * 1000)
                 if r.status_code != 200:
@@ -710,7 +721,8 @@ def build_hub_app(db_path: Path | None = None) -> Starlette:
     @admin_endpoint()
     async def api_tools_refresh(request: Request) -> Response:
         await read_admin_json(request)
-        tools = await refresh_tools(force=True)
+        tools = await refresh_tools(force=True, backend='default')
+        await refresh_tools(force=True, backend='cua')
         return JSONResponse({'count': len(tools)})
 
     @asynccontextmanager
@@ -722,6 +734,8 @@ def build_hub_app(db_path: Path | None = None) -> Starlette:
         routes=[
             Route('/mcp/{token:str}', handle_mcp, methods=['POST']),
             Route('/mcp/{token:str}/', handle_mcp, methods=['POST']),
+            Route('/mcp/{token:str}/cua', handle_mcp, methods=['POST']),
+            Route('/mcp/{token:str}/cua/', handle_mcp, methods=['POST']),
             Route('/admin', admin_page, methods=['GET']),
             Route('/admin/', admin_page, methods=['GET']),
             Route('/admin/{name:str}', admin_asset, methods=['GET']),

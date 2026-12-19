@@ -298,6 +298,17 @@ def run_tests() -> None:
                     assert r_batch.json()['result']['isError'] is False
                     assert 'az batch on win-hyb: 1 steps' in r_batch.json()['result']['content'][0]['text']
 
+                    # /mcp/<token>/cua で cua-driver 単体モードになること
+                    r_cua_tools = c.post(f'/mcp/{t_full}/cua', json={'jsonrpc': '2.0', 'id': 15, 'method': 'tools/list'})
+                    cua_names = [t['name'] for t in r_cua_tools.json()['result']['tools']]
+                    assert 'type_text' in cua_names and 'batch' not in cua_names
+                    r_cua_call = c.post(f'/mcp/{t_full}/cua', json={
+                        'jsonrpc': '2.0', 'id': 16, 'method': 'tools/call',
+                        'params': {'name': 'type_text', 'arguments': {'machine': 'win-hyb', 'text': 'cua-only-secret'}},
+                    })
+                    assert r_cua_call.json()['result']['isError'] is False
+                    assert 'typed on win-hyb: 15 chars' in r_cua_call.json()['result']['content'][0]['text']
+
                     logs2 = json.dumps(c.get('/admin/api/audit').json()['logs'], ensure_ascii=False)
                     assert 'nested-secret-xyz' not in logs2
                     assert '<redacted:17 chars>' in logs2

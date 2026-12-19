@@ -387,8 +387,12 @@ def build_node_app(
         if not check_auth(request):
             return JSONResponse({'error': 'unauthorized'}, status_code=401)
         refresh = request.query_params.get('refresh') == '1'
+        backend = request.query_params.get('backend', 'default')
         try:
-            tool_list = await get_merged_tools(refresh=refresh)
+            if backend == 'cua':
+                tool_list = await drv.list_tools(refresh=refresh)
+            else:
+                tool_list = await get_merged_tools(refresh=refresh)
             return JSONResponse({'tools': tool_list})
         except Exception as e:
             return JSONResponse({'error': str(e)}, status_code=502)
@@ -402,14 +406,18 @@ def build_node_app(
             return JSONResponse({'error': 'invalid json'}, status_code=400)
         name = body.get('name')
         arguments = body.get('arguments') or {}
+        backend = body.get('backend', 'default')
         if not isinstance(name, str) or not name or not isinstance(arguments, dict):
             return JSONResponse({'error': 'name and arguments required'}, status_code=400)
-        if az is not None and not az_tool_names:
-            try:
-                await get_merged_tools()
-            except Exception:
-                pass
-        target = az if (az is not None and name in az_tool_names) else drv
+        if backend == 'cua':
+            target = drv
+        else:
+            if az is not None and not az_tool_names:
+                try:
+                    await get_merged_tools()
+                except Exception:
+                    pass
+            target = az if (az is not None and name in az_tool_names) else drv
         try:
             res = await target.call_tool(name, arguments)
             return JSONResponse(res)
