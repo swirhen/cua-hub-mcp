@@ -13,6 +13,8 @@ Tailscale 上のハブサーバーからのみ接続を受ける前提。全リ�
 from contextlib import asynccontextmanager
 from pathlib import Path
 import asyncio
+import atexit
+import faulthandler
 import hmac
 import json
 import logging
@@ -100,7 +102,11 @@ class CuaDriverClient:
         if self.running:
             return
         LOG.info('%s を起動します: %s %s', self.label, self.driver_bin, ' '.join(self.driver_args))
-        extra_kwargs = {'creationflags': subprocess.CREATE_NO_WINDOW} if sys.platform == 'win32' else {}
+        extra_kwargs = (
+            {'creationflags': subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP}
+            if sys.platform == 'win32'
+            else {}
+        )
         self._proc = await asyncio.create_subprocess_exec(
             self.driver_bin,
             *self.driver_args,
@@ -296,7 +302,6 @@ def build_node_app(secret: str, client: CuaDriverClient | None = None) -> Starle
 
 
 if __name__ == '__main__':
-    import sys
     if sys.stdout is None or sys.stderr is None:
         log_dir = Path.home() / '.cua-hub-node' / 'logs'
         log_dir.mkdir(parents=True, exist_ok=True)
@@ -306,6 +311,13 @@ if __name__ == '__main__':
         if sys.stderr is None:
             sys.stderr = log_fp
     logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s', stream=sys.stderr, force=True)
+    faulthandler.enable(file=sys.stderr, all_threads=True)
+
+    def _log_unhandled(exc_type, exc_value, exc_tb):
+        LOG.critical('未捕捉の例外で終了します', exc_info=(exc_type, exc_value, exc_tb))
+
+    sys.excepthook = _log_unhandled
+    atexit.register(lambda: LOG.info('cua-hub-node プロセスを終了します'))
     host = os.environ.get('CUA_NODE_HOST', '0.0.0.0')
     port = int(os.environ.get('CUA_NODE_PORT', '8016'))
     secret = load_secret()

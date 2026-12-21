@@ -28,12 +28,14 @@ if (-not (Test-Path $secretFile)) {
 
 $currentUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
 $action = New-ScheduledTaskAction -Execute $pythonw -Argument '"node_agent.py"' -WorkingDirectory $repo
-$trigger = New-ScheduledTaskTrigger -AtLogOn -User $currentUser
+$triggerLogon = New-ScheduledTaskTrigger -AtLogOn -User $currentUser
+$triggerRepeat = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 1)
+$triggers = @($triggerLogon, $triggerRepeat)
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
     -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) `
     -MultipleInstances IgnoreNew
 $principal = New-ScheduledTaskPrincipal -UserId $currentUser -LogonType Interactive -RunLevel Limited
-Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Settings $settings -Principal $principal `
+Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $triggers -Settings $settings -Principal $principal `
     -Description 'cua-hub-mcp Windows ノード側ブリッジ' -Force | Out-Null
 Write-Host "タスク「$TaskName」を登録しました (ログオン時に起動)。"
 
